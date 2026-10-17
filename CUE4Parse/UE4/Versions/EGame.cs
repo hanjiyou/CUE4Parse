@@ -186,7 +186,6 @@ public enum EGame : uint
         GAME_MarvelRivals = GAME_UE5_3 + 1,
         GAME_BlackStigma = GAME_UE5_3 + 2,
         GAME_Valorant = GAME_UE5_3 + 3,
-        GAME_ArcRaiders = GAME_UE5_3 + 4,
         GAME_Aion2 = GAME_UE5_3 + 5,
         GAME_Placeholder6 = GAME_UE5_3 + 6,
         GAME_Avowed = GAME_UE5_3 + 7,
@@ -249,6 +248,7 @@ public enum EGame : uint
         GAME_LordOfMysteries = GAME_UE5_7 + 4,
         GAME_Wildgate = GAME_UE5_7 + 5,
         GAME_TheFinals = GAME_UE5_7 + 6,
+        GAME_ArcRaiders = GAME_UE5_7 + 7,
     GAME_UE5_8 = GameUtils.GameUe5Base + (8 << 16),
     GAME_UE5_9 = GameUtils.GameUe5Base + (9 << 16),
 
