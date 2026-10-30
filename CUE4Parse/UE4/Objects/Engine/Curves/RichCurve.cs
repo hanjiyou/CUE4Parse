@@ -640,6 +640,6 @@ internal readonly unsafe struct WeightedKeyDataAdapter : IKeyDataAdapter
     public float GetKeyLeaveTangent(int handle) => _keyData[handle + 2];
     public float GetKeyArriveTangentWeight(int handle) => _keyData[handle + 3];
     public float GetKeyLeaveTangentWeight(int handle) => _keyData[handle + 4];
-    public ERichCurveCompressionFormat GetKeyInterpMode(int keyIndex) => (ERichCurveCompressionFormat) _interpModes[keyIndex];
-    public ERichCurveTangentWeightMode GetKeyTangentWeightMode(int keyIndex) => (ERichCurveTangentWeightMode) _interpModes[keyIndex + 1];
+    public ERichCurveCompressionFormat GetKeyInterpMode(int keyIndex) => (ERichCurveCompressionFormat) _interpModes[keyIndex * 2];
+    public ERichCurveTangentWeightMode GetKeyTangentWeightMode(int keyIndex) => (ERichCurveTangentWeightMode) _interpModes[keyIndex * 2 + 1];
 }

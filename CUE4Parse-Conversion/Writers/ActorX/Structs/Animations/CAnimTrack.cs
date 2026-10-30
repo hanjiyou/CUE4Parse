@@ -22,7 +22,8 @@ namespace CUE4Parse_Conversion.Writers.ActorX.Structs.Animations
         }
 
         // 3 time arrays; should be used either KeyTime or KeyQuatTime + KeyPosTime
-        // When the corresponding array is empty, it will assume that Array[i] == i
+        // With no time array, keys span the sequence's inclusive frame interval.
+        // Dense channels therefore have Array[i] == i; sparse channels do not.
         public float[] KeyQuatTime = Array.Empty<float>();
         public float[] KeyPosTime = Array.Empty<float>();
         public float[] KeyScaleTime = Array.Empty<float>();
@@ -91,9 +92,12 @@ namespace CUE4Parse_Conversion.Writers.ActorX.Structs.Animations
         private static void GetKeyParams(float[] keyTime, float frame, int frameCount, int keyCount, out int x, out int y, out float f)
         {
             if (keyTime.Length > 0) GetKeyParamsInternal(keyTime, frame, out x, out y, out f);
-            else if (keyCount > 1)
+            else if (keyCount > 1 && frameCount > 1)
             {
-                var position = frame / frameCount * keyCount;
+                // UE's ordinary uniform TimeToIndex maps RelativePos to K-1.
+                // Our frame coordinate spans 0..N-1, including the final key;
+                // frame/N*K reaches the last sparse key before the sequence ends.
+                var position = frame / (frameCount - 1) * (keyCount - 1);
                 x = position.FloorToInt();
                 f = position - x;
                 if (x < 0)

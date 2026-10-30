@@ -145,6 +145,9 @@ public struct FRigElementWeight(float value)
 
 public struct FRigElementParentConstraint
 {
+    // The serialized key is authoritative before runtime elements are linked.
+    // ParentElement is deliberately null in an offline parse.
+    public FRigElementKey ParentKey;
     public FRigTransformElement ParentElement;
     public FRigElementWeight Weight;
     public FRigElementWeight InitialWeight;
@@ -157,7 +160,7 @@ public class FRigMultiParentElement : FRigTransformElement
 {
     public FRigCurrentAndInitialTransform Parent;
     public FRigElementParentConstraint[] ParentConstraints;
-    public Dictionary<FRigElementKey, int> IndexLookup = [];
+    [JsonIgnore] public Dictionary<FRigElementKey, int> IndexLookup = [];
 
     public override void Load(FArchive Ar, URigHierarchy hierarchy, FRigHierarchySerializationSettings inSettings)
     {
@@ -178,7 +181,7 @@ public class FRigMultiParentElement : FRigTransformElement
             for (var parentIndex = 0; parentIndex < ParentConstraints.Length; parentIndex++)
             {
                 var parentKey = new FRigElementKey(Ar);
-                FRigElementParentConstraint constraint = new() { bCacheIsDirty = true };
+                FRigElementParentConstraint constraint = new() { ParentKey = parentKey, bCacheIsDirty = true };
 
                 if (FControlRigObjectVersion.Get(Ar) >= FControlRigObjectVersion.Type.RigHierarchyMultiParentConstraints)
                 {
@@ -376,6 +379,7 @@ public struct FRigControlSettings
     public bool bShapeVisible;
     /** Defines how the shape visibility should be changed */
     public ERigControlVisibility ShapeVisibility;
+    public string ControlEnumPathName;
     /* This is optional UI setting - this doesn't mean this is always used, but it is optional for manipulation layer to use this*/
     public FName ShapeName;
     public FLinearColor ShapeColor;
@@ -404,8 +408,8 @@ public struct FRigControlSettings
 
     public FRigControlSettings(FArchive Ar)
     {
-        FName AnimationTypeName, ControlTypeName, ShapeVisibilityName, PrimaryAxisName;
-        string ControlEnumPathName;
+        FName AnimationTypeName = default;
+        FName ControlTypeName, ShapeVisibilityName, PrimaryAxisName;
 
         bool bLimitTranslation_DEPRECATED = false;
         bool bLimitRotation_DEPRECATED = false;
@@ -488,9 +492,10 @@ public struct FRigControlSettings
         bIsTransientControl = Ar.ReadBoolean();
         ControlEnumPathName = Ar.ReadFString();
 
-        //AnimationType = (ERigControlAnimationType)AnimationTypeEnum->GetValueByName(AnimationTypeName);
-        //PrimaryAxis = (ERigControlAxis)ControlAxisEnum->GetValueByName(PrimaryAxisName);
-        //ShapeVisibility = (ERigControlVisibility)ShapeVisibilityEnum->GetValueByName(ShapeVisibilityName);
+        if (FControlRigObjectVersion.Get(Ar) >= FControlRigObjectVersion.Type.ControlAnimationType)
+            AnimationType = EnumUtils.GetValueByName<ERigControlAnimationType>(AnimationTypeName.Text);
+        PrimaryAxis = EnumUtils.GetValueByName<ERigControlAxis>(PrimaryAxisName.Text);
+        ShapeVisibility = EnumUtils.GetValueByName<ERigControlVisibility>(ShapeVisibilityName.Text);
 
         if (FControlRigObjectVersion.Get(Ar) < FControlRigObjectVersion.Type.StorageMinMaxValuesAsFloatStorage)
         {
@@ -573,18 +578,18 @@ public struct FRigControlSettings
 
 public struct FRigPreferredEulerAngles(FArchive Ar)
 {
-    EEulerRotationOrder RotationOrder = EnumUtils.GetValueByName<EEulerRotationOrder>(Ar.ReadFName().Text);
-    FVector Current = new FVector(Ar);
-    FVector Initial = new FVector(Ar);
+    [JsonProperty] EEulerRotationOrder RotationOrder = EnumUtils.GetValueByName<EEulerRotationOrder>(Ar.ReadFName().Text);
+    [JsonProperty] FVector Current = new FVector(Ar);
+    [JsonProperty] FVector Initial = new FVector(Ar);
 }
 
 public class FRigNullElement : FRigMultiParentElement;
 public class FRigControlElement : FRigMultiParentElement
 {
-    FRigControlSettings Settings;
-    FRigCurrentAndInitialTransform Offset;
-    FRigCurrentAndInitialTransform Shape;
-    FRigPreferredEulerAngles? PreferredEulerAngles;
+    [JsonProperty] FRigControlSettings Settings;
+    [JsonProperty] FRigCurrentAndInitialTransform Offset;
+    [JsonProperty] FRigCurrentAndInitialTransform Shape;
+    [JsonProperty] FRigPreferredEulerAngles? PreferredEulerAngles;
 
     public override void Load(FArchive Ar, URigHierarchy hierarchy, FRigHierarchySerializationSettings inSettings)
     {
