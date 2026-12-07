@@ -14,19 +14,126 @@ using Newtonsoft.Json.Converters;
 
 namespace CUE4Parse.UE4.Assets.Exports.Material;
 
+// Opt-in observation only. UMaterial keeps this out of ordinary JSON, and
+// existing callers of DeserializeInlineShaderMaps need not create one.
+public sealed class FMaterialShaderReadDiagnostic
+{
+    public string State { get; private set; } = "not_requested";
+    public string Phase { get; set; } = "not_requested";
+    public long? StartOffset { get; private set; }
+    public long? ExpectedMaterialEndOffset { get; private set; }
+    public int ArchiveAbsoluteOffset { get; private set; }
+    public long? LastReadOffset { get; private set; }
+    public long? RewoundToOffset { get; set; }
+    public int? DeclaredResourceCount { get; private set; }
+    public int SuccessfulResourceCount { get; private set; }
+    public int? FailedResourceIndex { get; private set; }
+    public bool InlineMapsReadComplete { get; private set; }
+    public bool MaterialTailReadComplete { get; private set; }
+    public string? ErrorType { get; private set; }
+    public string? ErrorMessage { get; private set; }
+    [JsonIgnore] public byte[]? SerializedShaderRange;
+    [JsonIgnore] public List<FMaterialResource> AttemptedResources { get; } = [];
+
+    public void Begin(long start, long expectedEnd, int absoluteOffset)
+    {
+        State = "reading";
+        Phase = "resource_count";
+        StartOffset = LastReadOffset = start;
+        ExpectedMaterialEndOffset = expectedEnd;
+        ArchiveAbsoluteOffset = absoluteOffset;
+        RewoundToOffset = null;
+        DeclaredResourceCount = null;
+        SuccessfulResourceCount = 0;
+        FailedResourceIndex = null;
+        InlineMapsReadComplete = MaterialTailReadComplete = false;
+        ErrorType = ErrorMessage = null;
+        SerializedShaderRange = null;
+        AttemptedResources.Clear();
+    }
+
+    public void Unsupported(long offset, long expectedEnd, int absoluteOffset)
+    {
+        Begin(offset, expectedEnd, absoluteOffset);
+        State = Phase = "version_unsupported";
+    }
+
+    public void SetResourceCount(int count, long offset)
+    {
+        DeclaredResourceCount = count;
+        LastReadOffset = offset;
+        Phase = "resource_proxy";
+        if (count < 0) throw new InvalidDataException("Negative material shader resource count.");
+    }
+
+    public void BeginResource(int index, FMaterialResource resource, long offset)
+    {
+        Phase = "resource";
+        FailedResourceIndex = index;
+        AttemptedResources.Add(resource);
+        LastReadOffset = offset;
+    }
+
+    public void ResourceSucceeded(long offset)
+    {
+        SuccessfulResourceCount++;
+        FailedResourceIndex = null;
+        LastReadOffset = offset;
+    }
+
+    public void MapsComplete(long offset)
+    {
+        InlineMapsReadComplete = true;
+        LastReadOffset = offset;
+        Phase = "material_tail";
+    }
+
+    public void Complete(long offset)
+    {
+        LastReadOffset = offset;
+        if (!InlineMapsReadComplete || DeclaredResourceCount is null ||
+            DeclaredResourceCount != SuccessfulResourceCount)
+            throw new InvalidDataException("Material shader diagnostic completion lacks an exact resource count.");
+        if (offset != ExpectedMaterialEndOffset)
+            throw new InvalidDataException("Material shader diagnostic did not consume the exact material range.");
+        MaterialTailReadComplete = true;
+        State = DeclaredResourceCount == 0 ? "complete_zero" : "complete_n";
+        Phase = "complete";
+    }
+
+    public void Fail(Exception error, long offset)
+    {
+        State = "partial_or_failed";
+        LastReadOffset = offset;
+        ErrorType = error.GetType().FullName;
+        ErrorMessage = error.Message;
+    }
+}
+
 public class FMaterialResource : FMaterial;
 
 public class FMaterial
 {
 
     public FMaterialShaderMap? LoadedShaderMap;
+    [JsonIgnore] public bool? WasCooked;
+    [JsonIgnore] public bool? WasShaderMapValid;
+    [JsonIgnore] public long? ReadStartOffset;
+    [JsonIgnore] public long? ReadEndOffset;
+    [JsonIgnore] public string ReadState = "not_requested";
 
     public void DeserializeInlineShaderMap(FMaterialResourceProxyReader Ar)
     {
+        ReadStartOffset = Ar.Position;
+        ReadState = "reading";
+        try
+        {
         var bCooked = Ar.Ver > EUnrealEngineObjectUE4Version.INLINE_SHADERS && Ar.ReadBoolean();
-        if (!bCooked) return;
+        WasCooked = bCooked;
+        if (!bCooked) { ReadState = "not_cooked"; return; }
 
         var bValid = Ar.ReadBoolean();
+        WasShaderMapValid = bValid;
         if (bValid)
         {
             LoadedShaderMap = new FMaterialShaderMap();
@@ -37,6 +144,17 @@ public class FMaterial
         else
         {
             Log.Warning("Loading a material resource '{0}' with an invalid ShaderMap!", Ar.Name);
+        }
+        ReadState = bValid ? "complete" : "invalid_shader_map";
+        }
+        catch
+        {
+            ReadState = "partial_or_failed";
+            throw;
+        }
+        finally
+        {
+            ReadEndOffset = Ar.Position;
         }
     }
 }
@@ -69,19 +187,51 @@ public abstract class FShaderMapBase
     public FShaderMapResourceCode? Code;
     public EShaderPlatform ShaderPlatform;
     public FMemoryImageResult FrozenArchive;
+    [JsonIgnore] public bool? CodeStorageShared;
+    [JsonIgnore] public long? ShareCodeFlagOffset;
+    [JsonIgnore] public long? FrozenContentReadOffset;
+    [JsonIgnore] public string FrozenContentReadState = "not_requested";
+    [JsonIgnore] public string FrozenArchiveReadState = "not_requested";
 
     public void Deserialize(FMaterialResourceProxyReader Ar)
     {
         FrozenArchive = new FMemoryImageResult();
-        FrozenArchive.LoadFromArchive(Ar, PointerTable);
+        FrozenArchiveReadState = "reading";
+        try
+        {
+            FrozenArchive.LoadFromArchive(Ar, PointerTable);
+            FrozenArchiveReadState = "complete";
+        }
+        catch
+        {
+            FrozenArchiveReadState = "partial_or_failed";
+            throw;
+        }
 
-        Content.Deserialize(new FMemoryImageArchive(new FByteArchive("FShaderMapContent", FrozenArchive.FrozenObject, Ar.Versions))
+        var contentAr = new FMemoryImageArchive(new FByteArchive("FShaderMapContent", FrozenArchive.FrozenObject, Ar.Versions))
         {
             Names = FrozenArchive.GetNames(),
             PointerTable = PointerTable
-        });
+        };
+        FrozenContentReadState = "reading";
+        try
+        {
+            Content.Deserialize(contentAr);
+            FrozenContentReadState = "complete";
+        }
+        catch
+        {
+            FrozenContentReadState = "partial_or_failed";
+            throw;
+        }
+        finally
+        {
+            FrozenContentReadOffset = contentAr.Position;
+        }
 
+        ShareCodeFlagOffset = Ar.Position;
         var bShareCode = Ar.ReadBoolean();
+        CodeStorageShared = bShareCode;
         if (Ar.bUseNewFormat)
         {
             if (Ar.Game >= GAME_UE5_2)
@@ -1491,6 +1641,7 @@ public class FTypeLayoutDesc
 public class FMaterialShaderMap : TShaderMap<FMaterialShaderMapContent, FShaderMapPointerTable>
 {
     public FMaterialShaderMapId ShaderMapId;
+    [JsonIgnore] public string ShaderMapIdReadState = "not_requested";
 
     public FMaterialShaderMap()
     {
@@ -1499,7 +1650,17 @@ public class FMaterialShaderMap : TShaderMap<FMaterialShaderMapContent, FShaderM
 
     public new void Deserialize(FMaterialResourceProxyReader Ar)
     {
-        ShaderMapId = new FMaterialShaderMapId(Ar);
+        ShaderMapIdReadState = "reading";
+        try
+        {
+            ShaderMapId = new FMaterialShaderMapId(Ar);
+            ShaderMapIdReadState = "complete";
+        }
+        catch
+        {
+            ShaderMapIdReadState = "partial_or_failed";
+            throw;
+        }
         base.Deserialize(Ar);
     }
 }

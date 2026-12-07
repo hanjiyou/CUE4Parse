@@ -179,6 +179,22 @@ namespace CUE4Parse_Conversion.Animations
                         }
                     }
 
+                    var trackMap = animSequence.GetTrackMap();
+                    for (var trackIndex = 0; trackIndex < trackMap.Length; trackIndex++)
+                    {
+                        var boneIndex = trackMap[trackIndex].BoneTreeIndex;
+                        if (boneIndex < numBones) continue;
+                        if (boneIndex >= numBones + skeleton.VirtualBones.Length)
+                            throw new ParserException($"Compressed bone index {boneIndex} is outside the Skeleton/virtual-bone range for {animSequence.GetPathName()}");
+
+                        var track = new CAnimTrack();
+                        if (ueData.KeyEncodingFormat == AKF_PerTrackCompression)
+                            ReadPerTrackData(reader, animSequence, track, trackIndex);
+                        else
+                            ReadKeyLerpData(reader, animSequence, track, trackIndex, ueData.KeyEncodingFormat == AKF_VariableKeyLerp);
+                        animSeq.CompressedVirtualBoneTracks.Add(boneIndex, track);
+                    }
+
                     break;
                 }
                 case FACLCompressedAnimData aclData:
@@ -198,6 +214,10 @@ namespace CUE4Parse_Conversion.Animations
                     if (animSequence.IsValidAdditive()) tracks.SetDefaultScale(0);
 
                     var aclReferencePose = GetACLReferencePose(animSequence, skeleton, animSeq, trackMap);
+                    Serilog.Log.Information("ACL decode {Sequence}: tracks={Tracks}, samples={Samples}, rate={Rate}, original_default_scale={OriginalDefaultScale}, effective_default_scale={EffectiveDefaultScale}, wrap={Wrap}, reference_bones={ReferenceBones}",
+                        animSequence.GetPathName(), tracksHeader.NumTracks, numSamples, tracksHeader.SampleRate,
+                        tracksHeader.GetDefaultScale(), animSequence.IsValidAdditive() ? 0 : tracksHeader.GetDefaultScale(),
+                        tracksHeader.GetIsWrapOptimized(), aclReferencePose.Length);
 
                     // Let the native code do its job
                     var atomKeys = new FTransform[trackMap.Length * numSamples];
@@ -252,6 +272,27 @@ namespace CUE4Parse_Conversion.Animations
                         }
                     }
 
+                    // Preserve the same already-decoded original keys for VBs.
+                    // They must not pass through physical-bone-only additive
+                    // materialization or be regenerated from animated FK poses.
+                    for (var trackIndex = 0; trackIndex < trackMap.Length; trackIndex++)
+                    {
+                        var boneIndex = trackMap[trackIndex].BoneTreeIndex;
+                        if (boneIndex < numBones) continue;
+                        var offset = trackIndex * numSamples;
+                        var track = new CAnimTrack(numKeys);
+                        Array.Copy(posKeys, offset, track.KeyPos, 0, numSamples);
+                        Array.Copy(rotKeys, offset, track.KeyQuat, 0, numSamples);
+                        Array.Copy(scaleKeys, offset, track.KeyScale, 0, numSamples);
+                        if (wraps)
+                        {
+                            track.KeyPos[numSamples] = track.KeyPos[0];
+                            track.KeyQuat[numSamples] = track.KeyQuat[0];
+                            track.KeyScale[numSamples] = track.KeyScale[0];
+                        }
+                        animSeq.CompressedVirtualBoneTracks.Add(boneIndex, track);
+                    }
+
                     break;
                 }
                 default:
@@ -296,16 +337,53 @@ namespace CUE4Parse_Conversion.Animations
             if (requiredPoseLength == referencePose.Length)
                 return referencePose;
 
-            // Cooked ACL streams can contain tracks for USkeleton.VirtualBones. Those
-            // indices follow the real reference bones, while FinalRefBonePose contains
-            // real bones only. CAnimSequence deliberately exports only real bone tracks,
-            // so identity entries are safe temporary defaults for native ACL decoding;
-            // the virtual-bone definitions are preserved separately in UEAnim metadata.
-            var paddedReferencePose = new FTransform[requiredPoseLength];
-            Array.Copy(referencePose, paddedReferencePose, referencePose.Length);
-            Array.Fill(paddedReferencePose, FTransform.Identity, referencePose.Length,
-                requiredPoseLength - referencePose.Length);
-            return paddedReferencePose;
+            // ACL absolute clips may omit subtracks that equal the Skeleton
+            // reference pose. A VB default is target-CS relative to source-CS,
+            // including nested VBs; an identity padding changes original keys.
+            var fullLength = Math.Max(referencePose.Length, virtualBoneLimit);
+            var expanded = new FTransform[fullLength];
+            var component = new FTransform[fullLength];
+            var resolved = new byte[fullLength];
+            Array.Copy(referencePose, expanded, referencePose.Length);
+            var names = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            for (var i = 0; i < skeleton.BoneCount; i++)
+                names.Add(skeleton.ReferenceSkeleton.FinalRefBoneInfo[i].Name.Text, i);
+            for (var i = 0; i < skeleton.VirtualBones.Length; i++)
+                names.Add(skeleton.VirtualBones[i].VirtualBoneName.Text, skeleton.BoneCount + i);
+
+            FTransform ResolveComponent(int index)
+            {
+                if (resolved[index] == 2) return component[index];
+                if (resolved[index] == 1)
+                    throw new ParserException($"Cyclic Skeleton/VB reference in {animSequence.GetPathName()}");
+                resolved[index] = 1;
+                if (index < skeleton.BoneCount)
+                {
+                    var parent = skeleton.ReferenceSkeleton.FinalRefBoneInfo[index].ParentIndex;
+                    if (parent < -1 || parent >= skeleton.BoneCount)
+                        throw new ParserException($"Invalid reference parent {parent} for bone {index}");
+                    component[index] = parent < 0 ? expanded[index] : expanded[index] * ResolveComponent(parent);
+                }
+                else
+                {
+                    var vb = skeleton.VirtualBones[index - skeleton.BoneCount];
+                    if (!names.TryGetValue(vb.SourceBoneName.Text, out var sourceIndex)
+                        || !names.TryGetValue(vb.TargetBoneName.Text, out var targetIndex))
+                        throw new ParserException($"Unresolved virtual reference {vb.VirtualBoneName.Text}");
+                    var source = ResolveComponent(sourceIndex);
+                    var target = ResolveComponent(targetIndex);
+                    if (index >= referencePose.Length)
+                        expanded[index] = target.GetRelativeTransform(source);
+                    component[index] = expanded[index] * source;
+                }
+                component[index].Rotation.Normalize();
+                resolved[index] = 2;
+                return component[index];
+            }
+
+            for (var index = skeleton.BoneCount; index < requiredPoseLength; index++)
+                ResolveComponent(index);
+            return expanded;
         }
 
         private static CAnimSequence ConvertAdditive(this CAnimSequence animSeq, USkeleton skeleton)

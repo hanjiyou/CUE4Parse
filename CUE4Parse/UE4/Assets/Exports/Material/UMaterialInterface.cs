@@ -171,9 +171,11 @@ public class UMaterialInterface : UUnrealMaterial
         }
     }
 
-    public void DeserializeInlineShaderMaps(FAssetArchive Ar, ICollection<FMaterialResource> loadedResources)
+    public void DeserializeInlineShaderMaps(FAssetArchive Ar, ICollection<FMaterialResource> loadedResources,
+        FMaterialShaderReadDiagnostic? diagnostic = null)
     {
         var numLoadedResources = Ar.Read<int>();
+        diagnostic?.SetResourceCount(numLoadedResources, Ar.Position);
         if (numLoadedResources > 0)
         {
             FMaterialResourceProxyReader resourceAr;
@@ -191,9 +193,12 @@ public class UMaterialInterface : UUnrealMaterial
             for (var resourceIndex = 0; resourceIndex < numLoadedResources; ++resourceIndex)
             {
                 var loadedResource = new FMaterialResource();
+                diagnostic?.BeginResource(resourceIndex, loadedResource, Ar.Position);
                 loadedResource.DeserializeInlineShaderMap(resourceAr);
                 loadedResources.Add(loadedResource);
+                diagnostic?.ResourceSucceeded(Ar.Position);
             }
         }
+        diagnostic?.MapsComplete(Ar.Position);
     }
 }

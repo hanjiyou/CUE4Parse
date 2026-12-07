@@ -24,6 +24,7 @@ public sealed class UEAnim : UEFormatExport
             WriteMetadata(root, sequence, original);
             WriteVirtualBones(root, animSet.Skeleton.VirtualBones);
             WriteTracks(root, sequence, original, animSet.Skeleton.ReferenceSkeleton);
+            WriteCompressedVirtualTracks(root, sequence, animSet.Skeleton);
 
             if (original.CompressedCurveData?.FloatCurves is { Length: > 0 } floatCurves)
             {
@@ -110,6 +111,45 @@ public sealed class UEAnim : UEFormatExport
                     original,
                     boneIndex);
 
+                writer.WriteArray(positions);
+                writer.WriteArray(rotations);
+                writer.WriteArray(scales);
+            });
+        });
+    }
+
+    private static void WriteCompressedVirtualTracks(FDataAttributeSet root, CAnimSequence sequence, USkeleton skeleton)
+    {
+        if (sequence.CompressedVirtualBoneTracks.Count == 0) return;
+        root.AddAttribute("COMPRESSEDVIRTUALTRACKS", attr =>
+        {
+            attr.Write(1); // block schema version
+            attr.Write((byte) (sequence.OriginalSequence.IsValidAdditive() ? 1 : 0));
+            attr.WriteArray(sequence.CompressedVirtualBoneTracks.OrderBy(pair => pair.Key).ToArray(), (writer, pair) =>
+            {
+                writer.Write(pair.Key);
+                writer.WriteFString(skeleton.VirtualBones[pair.Key - skeleton.BoneCount].VirtualBoneName.Text);
+                // Sample the decoded keys directly, before ConvertAdditive or
+                // skeleton adjustment. Do not invent a reference pose for VBs.
+                var track = pair.Value;
+                if (track.KeyPos.Length == 0 || track.KeyQuat.Length == 0 || track.KeyScale.Length == 0)
+                    throw new System.IO.InvalidDataException($"Compressed virtual track {pair.Key} has an unresolved channel");
+                var positions = new List<FVectorKey>();
+                var rotations = new List<FQuatKey>();
+                var scales = new List<FVectorKey>();
+                FVector? prevPos = null;
+                FQuat? prevRot = null;
+                FVector? prevScale = null;
+                for (var frame = 0; frame < sequence.NumFrames; frame++)
+                {
+                    var position = FVector.ZeroVector;
+                    var rotation = FQuat.Identity;
+                    var scale = FVector.ZeroVector;
+                    track.GetBoneTransform(frame, sequence.NumFrames, ref rotation, ref position, ref scale);
+                    AppendChangedKey(positions, ref prevPos, frame, position);
+                    AppendChangedKey(rotations, ref prevRot, frame, rotation);
+                    AppendChangedKey(scales, ref prevScale, frame, scale);
+                }
                 writer.WriteArray(positions);
                 writer.WriteArray(rotations);
                 writer.WriteArray(scales);

@@ -22,6 +22,7 @@ public class UMaterial : UMaterialInterface
     public float OpacityMaskClipValue { get; private set; } = 0.333f;
     public List<UTexture> ReferencedTextures { get; } = [];
     public bool bForceNaniteUsage;
+    [JsonIgnore] public FMaterialShaderReadDiagnostic ShaderReadDiagnostic { get; } = new();
 
     private readonly List<IObject> _displayedReferencedTextures = [];
     private bool _shouldDisplay;
@@ -60,9 +61,15 @@ public class UMaterial : UMaterialInterface
             if (Ar is { Game: >= GAME_UE4_25, Owner.Provider.ReadShaderMaps: true })
             {
                 var saved = Ar.Position;
+                ShaderReadDiagnostic.Begin(saved, validPos, Ar.AbsoluteOffset);
                 try
                 {
-                    DeserializeInlineShaderMaps(Ar, LoadedMaterialResources);
+                    // Preserve the exact source range before interpreting the
+                    // frozen layout. A swallowed parse failure must not erase
+                    // the bytes needed for the next targeted investigation.
+                    ShaderReadDiagnostic.SerializedShaderRange = Ar.ReadBytes(checked((int)(validPos - saved)));
+                    Ar.Position = saved;
+                    DeserializeInlineShaderMaps(Ar, LoadedMaterialResources, ShaderReadDiagnostic);
                     if (!Ar.IsFilterEditorOnly)
                     {
                         bool bLocalSavedCachedExpressionData_DEPRECATED = false;
@@ -85,17 +92,26 @@ public class UMaterial : UMaterialInterface
                     }
                     if (FRenderingObjectVersion.Get(Ar) >= FRenderingObjectVersion.Type.NaniteForceMaterialUsage)
                         bForceNaniteUsage = Ar.ReadBoolean();
+                    ShaderReadDiagnostic.Complete(Ar.Position);
                 }
                 catch (Exception e)
                 {
+                    ShaderReadDiagnostic.Fail(e, Ar.Position);
                     Log.Error(e, "Failed to deserialize inline shader maps.");
                     Ar.Position = saved;
+                    ShaderReadDiagnostic.RewoundToOffset = saved;
                 }
             }
             else
             {
+                if (Ar.Owner?.Provider.ReadShaderMaps == true)
+                    ShaderReadDiagnostic.Unsupported(Ar.Position, validPos, Ar.AbsoluteOffset);
                 Ar.Position = validPos;
             }
+        }
+        else if (Ar.Owner?.Provider.ReadShaderMaps == true)
+        {
+            ShaderReadDiagnostic.Unsupported(Ar.Position, validPos, Ar.AbsoluteOffset);
         }
     }
 

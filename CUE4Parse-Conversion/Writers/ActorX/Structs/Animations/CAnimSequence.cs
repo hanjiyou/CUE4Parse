@@ -26,6 +26,11 @@ namespace CUE4Parse_Conversion.Writers.ActorX.Structs.Animations
         public readonly List<int> BoneTrackIndices = [];
         private readonly HashSet<int> _boneTrackIndices = [];
 
+        // Keep cooked virtual-bone keys separate from the legacy real-bone
+        // transport. These are original local keys (additive deltas for cooked
+        // additive sequences), not FK targets regenerated from physical bones.
+        public readonly Dictionary<int, CAnimTrack> CompressedVirtualBoneTracks = [];
+
         public CAnimSequence(UAnimSequence animSequence, USkeleton skeleton)
         {
             OriginalSequence = animSequence;
